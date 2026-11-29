@@ -503,7 +503,8 @@ def count_arrivals(timeline, box, window=7, tip_drop=3, settle=3.0):
     found, high, low_since = [], int(smooth[0]), None
     for time, count in zip(times, smooth):
         if count >= high + 1:
-            found += [Arrival(float(time), [(float(time), *spot)]) for _ in range(count - high)]
+            # Balls landing together are spaced .15 s apart so later steps keep each one.
+            found += [Arrival(float(time) + .15 * k, [(float(time) + .15 * k, *spot)]) for k in range(count - high)]
             high, low_since = count, None
         elif count <= max(0, high - tip_drop) or (count <= 1 and high >= 3):
             high, low_since = count, None

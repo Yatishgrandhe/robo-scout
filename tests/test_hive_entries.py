@@ -95,7 +95,7 @@ class CountArrivalTest(unittest.TestCase):
 
     def test_each_rise_in_the_count_is_an_entry(self):
         hits = count_arrivals(self.timeline([0] * 10 + [1] * 10 + [3] * 10), self.box)
-        self.assertEqual([round(h.time, 1) for h in hits], [2.0, 4.0, 4.0])
+        self.assertEqual([round(h.time, 2) for h in hits], [2.0, 4.0, 4.15])
 
     def test_flicker_and_occlusion_do_not_count_twice(self):
         hits = count_arrivals(self.timeline([0] * 10 + [2] * 10 + [1, 2, 1, 2, 2, 1, 2] + [2] * 10), self.box)
