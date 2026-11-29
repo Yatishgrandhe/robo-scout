@@ -344,10 +344,12 @@ def projected_quality(launch, hit, box):
     return 1 - error / .038 if error < .038 else 0.
 
 
-def verified_candidates(launches, cells, alliances, observations=None):
+def verified_candidates(launches, cells, alliances, observations=None, arrivals=None):
     """Return {launch index: arrival} for linked entries and {("unlinked", n): arrival} for the rest.
 
     Cell keys are an alliance or "alliance:2" for its second Cell position.
+    `arrivals` ({key: [Arrival]}, e.g. from the ball-count model) replaces the
+    entries found in `observations`.
     """
     side = lambda key: key.split(":")[0]
     direct = {}
@@ -359,9 +361,11 @@ def verified_candidates(launches, cells, alliances, observations=None):
     matched = set(direct)
     matches, unlinked = {}, {}
     seen = [hit.time for hit in direct.values()]
-    for key, rows in (observations or {}).items():
+    found_by_cell = arrivals if arrivals is not None else {
+        key: find_arrivals(rows, cells[key]) for key, rows in (observations or {}).items()}
+    for key, hits in found_by_cell.items():
         alliance, box = side(key), cells[key]
-        for found in sorted(find_arrivals(rows, box), key=lambda hit: hit.time):
+        for found in sorted(hits, key=lambda hit: hit.time):
             if any(abs(found.time - other) < .12 for other in seen):
                 continue
             seen.append(found.time)
@@ -416,3 +420,94 @@ def shooter_below(time, cell, teams, boxes_at, lead=(.3, .6, .9)):
     if not scored or scored[0][0] > 1.5 or len(scored) > 1 and scored[1][0] - scored[0][0] < .3:
         return None
     return scored[0][1]
+
+
+CROP_SIZE = (224, 192)
+
+
+def cell_crop(frame, box, pad=.15):
+    """The padded Cell crop the ball-count model was trained on (scripts.sample_cell_crops)."""
+    h, w = frame.shape[:2]
+    x0, y0, x1, y1 = box
+    dx, dy = (x1 - x0) * pad, (y1 - y0) * pad
+    a, b = max(0, int((x0 - dx) * w)), max(0, int((y0 - dy) * h))
+    c, d = min(w, int((x1 + dx) * w)), min(h, int((y1 + dy) * h))
+    return cv.resize(frame[b:d, a:c], CROP_SIZE, interpolation=cv.INTER_CUBIC)
+
+
+def count_timeline(video: Path, cells, model, start, end, device, rate=5, progress=None):
+    """{cell key: [(time, count, confidence)]} from the trained ball-count classifier."""
+    cap = cv.VideoCapture(str(video))
+    fps = cap.get(cv.CAP_PROP_FPS)
+    timeline = {key: [] for key in cells}
+    if not cap.isOpened() or not np.isfinite(fps) or fps <= 0:
+        return timeline
+    step = max(1, round(fps / rate))
+    first = max(0, round(start * fps))
+    cap.set(cv.CAP_PROP_POS_FRAMES, first)
+    index, batch = first, []
+
+    def flush():
+        if not batch:
+            return
+        results = model.predict([image for _, _, image in batch], imgsz=224, device=device, verbose=False)
+        for (key, time, _), result in zip(batch, results):
+            top = int(result.probs.top1)
+            timeline[key].append((time, int(result.names[top]), float(result.probs.top1conf)))
+        batch.clear()
+
+    try:
+        while True:
+            if not cap.grab():
+                break
+            time = index / fps
+            index += 1
+            if time > end:
+                break
+            if (index - 1 - first) % step:
+                continue
+            ok, frame = cap.retrieve()
+            if not ok:
+                break
+            for key, box in cells.items():
+                batch.append((key, time, cell_crop(frame, box)))
+            if len(batch) >= 32:
+                flush()
+                if progress is not None:
+                    progress((time - start) / max(1e-6, end - start))
+        flush()
+    finally:
+        cap.release()
+    return timeline
+
+
+def count_arrivals(timeline, box, window=5, tip_drop=3, settle=3.0):
+    """Entries from a count timeline: each rise above the highest count since the last TIP.
+
+    The count is median-filtered over `window` samples. A drop of `tip_drop` or
+    more to near empty is a TIP and resets the high mark; a lower count that
+    lasts `settle` seconds (a ball fell out) lowers it, so occlusion flicker
+    never counts a ball twice.
+    """
+    if not timeline:
+        return []
+    times = np.array([t for t, _, _ in timeline])
+    counts = np.array([c for _, c, _ in timeline])
+    half = window // 2
+    smooth = np.array([int(np.median(counts[max(0, i - half):i + half + 1])) for i in range(len(counts))])
+    x0, y0, x1, y1 = box
+    spot = ((x0 + x1) / 2, y0 + .8 * (y1 - y0))
+    found, high, low_since = [], int(smooth[0]), None
+    for time, count in zip(times, smooth):
+        if count >= high + 1:
+            found += [Arrival(float(time), [(float(time), *spot)]) for _ in range(count - high)]
+            high, low_since = count, None
+        elif count <= max(0, high - tip_drop) or (count <= 1 and high >= 3):
+            high, low_since = count, None
+        elif count < high:
+            low_since = time if low_since is None else low_since
+            if time - low_since >= settle:
+                high, low_since = count, None
+        else:
+            low_since = None
+    return found

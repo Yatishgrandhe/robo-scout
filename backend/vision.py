@@ -1084,12 +1084,26 @@ def analyze(video: Path, config, progress, launch_video: Path | None = None, hiv
 
             stage = "Following Pollen into the Hive openings"
             progress(.91, stage)
-            try:
-                observations = scan_mouths(launch_video or video, cells, hive_weights, frames[0]["time"],
-                                           frames[-1]["time"], device, lambda value: progress(.91 + .07 * value, stage))
-            except (OSError, RuntimeError, ValueError, cv.error):
-                observations = {}
-                warnings.append("The Hive crop scan was unavailable. Used launch paths for entry suggestions.")
+            arrivals = None
+            count_weights = MODELS / "cell-count.pt"
+            observations = {}
+            if count_weights.is_file():
+                # The trained ball-count model replaces the color scan: entries are rises in the count.
+                from ultralytics import YOLO
+
+                from .hive_entries import count_arrivals, count_timeline
+                try:
+                    timelines = count_timeline(launch_video or video, cells, YOLO(count_weights), frames[0]["time"],
+                                               frames[-1]["time"], device, progress=lambda value: progress(.91 + .07 * value, stage))
+                    arrivals = {key: count_arrivals(rows, cells[key]) for key, rows in timelines.items()}
+                except (OSError, RuntimeError, ValueError, cv.error):
+                    warnings.append("The Cell ball-count model stopped. Used the color scan for entries.")
+            if arrivals is None:
+                try:
+                    observations = scan_mouths(launch_video or video, cells, hive_weights, frames[0]["time"],
+                                               frames[-1]["time"], device, lambda value: progress(.91 + .07 * value, stage))
+                except (OSError, RuntimeError, ValueError, cv.error):
+                    warnings.append("The Hive crop scan was unavailable. Used launch paths for entry suggestions.")
             alliances = {team: seed.alliance for team, seed in roster.items()} if multi else {None: config.alliance}
             frame_times = [frame["time"] for frame in frames]
 
@@ -1098,7 +1112,7 @@ def analyze(video: Path, config, progress, launch_video: Path | None = None, hiv
                 box = frames[index].get("robots", {}).get(team) if multi else frames[index].get("robot")
                 return box if abs(frame_times[index] - when) < .25 else None
 
-            for i, hit in verified_candidates(launches, cells, alliances, observations).items():
+            for i, hit in verified_candidates(launches, cells, alliances, observations, arrivals).items():
                 launch = launches[i] if isinstance(i, int) else None
                 if launch is None and multi:
                     key = i[2]

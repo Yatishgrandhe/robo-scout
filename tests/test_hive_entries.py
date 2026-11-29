@@ -1,6 +1,6 @@
 import unittest
 
-from backend.hive_entries import arrival, resting_entries, settled_entry, verified_candidates
+from backend.hive_entries import arrival, count_arrivals, resting_entries, settled_entry, verified_candidates
 from backend.main import linked_count
 from backend.rules import event, summarize
 
@@ -84,6 +84,26 @@ class RestingEntryTest(unittest.TestCase):
     def test_piece_resting_when_the_scan_starts_is_not_an_entry(self):
         rows = [(t / 30, [(.41, .19)]) for t in range(120)]
         self.assertEqual(resting_entries(rows, self.box), [])
+
+
+class CountArrivalTest(unittest.TestCase):
+    box = (.38, .07, .49, .21)
+
+    @staticmethod
+    def timeline(counts):
+        return [(i / 5, c, .9) for i, c in enumerate(counts)]
+
+    def test_each_rise_in_the_count_is_an_entry(self):
+        hits = count_arrivals(self.timeline([0] * 10 + [1] * 10 + [3] * 10), self.box)
+        self.assertEqual([round(h.time, 1) for h in hits], [2.0, 4.0, 4.0])
+
+    def test_flicker_and_occlusion_do_not_count_twice(self):
+        hits = count_arrivals(self.timeline([0] * 10 + [2] * 10 + [1, 2, 1, 2, 2, 1, 2] + [2] * 10), self.box)
+        self.assertEqual(len(hits), 2)
+
+    def test_tip_resets_the_count(self):
+        hits = count_arrivals(self.timeline([0] * 5 + [4] * 10 + [0] * 10 + [1] * 10), self.box)
+        self.assertEqual(len(hits), 5)
 
 
 if __name__ == "__main__":
