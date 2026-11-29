@@ -1,6 +1,6 @@
 """Train models/cell-count.pt: how many balls rest in a Hive Cell crop.
 
-Reads two independent review passes (data/cell-counts/answers.json, written as
+Reads answers-strong.json when present, otherwise two independent review passes (data/cell-counts/answers.json, written as
 {"a": {sheet: {crop: count|null}}, "b": {...}}) for the crops drawn by
 scripts.sample_cell_crops. A crop is used only where both passes agree. Counts
 of 7 or more share one class. Whole videos in --val are held out.
@@ -31,13 +31,18 @@ def main():
     args = parser.parse_args()
     index = json.loads((args.data / "index.json").read_text())
     answers = json.loads((args.data / "answers.json").read_text())
+    # A careful single pass on enlarged crops (answers-strong.json, {crop: count|null})
+    # takes priority: on held-out Match 2 it matched a frame-by-frame count, while the
+    # two quick passes undercounted full Cells.
+    strong_path = args.data / "answers-strong.json"
+    strong = json.loads(strong_path.read_text()) if strong_path.is_file() else None
     out = args.data / "cls"
     shutil.rmtree(out, ignore_errors=True)
     kept, disagreed, unknown = Counter(), 0, 0
     for sheet, crops in index.items():
         a, b = answers["a"].get(sheet, {}), answers["b"].get(sheet, {})
         for number, name in crops.items():
-            x, y = a.get(number), b.get(number)
+            x, y = (strong.get(number), strong.get(number)) if strong is not None else (a.get(number), b.get(number))
             if x is None or y is None:
                 unknown += 1
                 continue

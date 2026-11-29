@@ -470,7 +470,10 @@ def count_timeline(video: Path, cells, model, start, end, device, rate=5, progre
             if not ok:
                 break
             for key, box in cells.items():
-                batch.append((key, time, cell_crop(frame, box)))
+                image = cell_crop(frame, box)
+                # Dropped or blank broadcast frames have almost no texture; skip them.
+                if float(cv.cvtColor(image, cv.COLOR_BGR2GRAY).std()) >= 12:
+                    batch.append((key, time, image))
             if len(batch) >= 32:
                 flush()
                 if progress is not None:
@@ -481,7 +484,7 @@ def count_timeline(video: Path, cells, model, start, end, device, rate=5, progre
     return timeline
 
 
-def count_arrivals(timeline, box, window=5, tip_drop=3, settle=3.0):
+def count_arrivals(timeline, box, window=7, tip_drop=3, settle=3.0):
     """Entries from a count timeline: each rise above the highest count since the last TIP.
 
     The count is median-filtered over `window` samples. A drop of `tip_drop` or
