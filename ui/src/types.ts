@@ -7,7 +7,7 @@ export type Model = "generic" | "synthetic" | "ftc";
 export type Setup = {
   team: string; alliance: Alliance; robot: Box | null; seed_time: number;
   start_time: number | null; end_time: number | null; zones: Zone[];
-  model: Model; sample_fps: 6 | 10 | 15; sam: boolean;
+  model: Model; sample_fps: 6 | 10 | 15 | 30 | 60; sam: boolean;
   field?: Box | null;
   camera_motion?: boolean;
   scan_shots?: boolean;
@@ -38,6 +38,7 @@ export type EventRow = {
   card: "yellow" | "red" | null; evidence: string; source: string;
   piece?: Piece | null;
   team?: string;
+  auto?: boolean;
   penalty_points?: number;
   trajectory?: [number, number, number][];
   shot_priority?: number;
@@ -70,12 +71,6 @@ type ReviewCounts = {
 };
 export type Frame = { time: number; robot: Box | null; robots?: Record<string, Box | null>;
   mask?: [number, number][]; zones?: Box[]; balls: { class: string; box: Box }[] };
-export type Defense = { rating: number | null; pressure_seconds: number; observed_seconds: number; coverage: number;
-  episodes: { start: number; end: number; opponent: string }[];
-  lane_seconds?: number;
-  lane_episodes?: { start: number; end: number; opponent: string; kind: "lane_block" | "lane_hold" }[];
-  reviewed_clips?: { time: number; comment: string }[];
-};
 export type FlowerEvidence = {
   zone: number; owner: Alliance | null; bottom_nectar: Alliance | null;
   pieces: { pollen: number; red_nectar: number; blue_nectar: number };
@@ -87,7 +82,7 @@ export type AllianceScouting = { rating: number | null; entries: Record<string, 
 export type Evidence = { frames: Frame[]; warnings: string[]; coverage: number | null; segmentation: boolean; device?: string;
   shot_scan?: boolean; pickup_scan?: boolean; entry_scan?: boolean };
 export type TeamEvidence = Evidence & {
-  defense?: Record<string, Defense>; team_coverage?: Record<string, number>;
+  team_coverage?: Record<string, number>;
   end_cells?: Partial<Record<Alliance, { pollen: number; nectar: number }>>;
   end_flowers?: FlowerEvidence[];
   flower_time?: number | null;

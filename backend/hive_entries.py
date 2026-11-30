@@ -361,6 +361,9 @@ def verified_candidates(launches, cells, alliances, observations=None, arrivals=
     matched = set(direct)
     matches, unlinked = {}, {}
     seen = [hit.time for hit in direct.values()]
+    # The count model reports an entry once the count settles, which in a volley
+    # can be seconds after the release, so its entries look further back.
+    reach = 1.55 if arrivals is None else 5.0
     found_by_cell = arrivals if arrivals is not None else {
         key: find_arrivals(rows, cells[key]) for key, rows in (observations or {}).items()}
     for key, hits in found_by_cell.items():
@@ -370,7 +373,7 @@ def verified_candidates(launches, cells, alliances, observations=None, arrivals=
                 continue
             seen.append(found.time)
             window = [i for i, launch in enumerate(launches)
-                      if alliances.get(launch.get("team")) == alliance and .18 <= found.time - launch["time"] <= 1.55]
+                      if alliances.get(launch.get("team")) == alliance and .18 <= found.time - launch["time"] <= reach]
             exact, projected = [], []
             for i in window:
                 if i in matched:
@@ -484,10 +487,10 @@ def count_timeline(video: Path, cells, model, start, end, device, rate=5, progre
     return timeline
 
 
-def count_arrivals(timeline, box, window=7, tip_drop=3, settle=3.0):
+def count_arrivals(timeline, box, window=1.4, tip_drop=3, settle=3.0):
     """Entries from a count timeline: each rise above the highest count since the last TIP.
 
-    The count is median-filtered over `window` samples. A drop of `tip_drop` or
+    The count is median-filtered over `window` seconds. A drop of `tip_drop` or
     more to near empty is a TIP and resets the high mark; a lower count that
     lasts `settle` seconds (a ball fell out) lowers it, so occlusion flicker
     never counts a ball twice.
@@ -496,7 +499,8 @@ def count_arrivals(timeline, box, window=7, tip_drop=3, settle=3.0):
         return []
     times = np.array([t for t, _, _ in timeline])
     counts = np.array([c for _, c, _ in timeline])
-    half = window // 2
+    step = float(np.median(np.diff(times))) if len(times) > 1 else .2
+    half = int(round(window / max(step, 1e-3))) // 2
     smooth = np.array([int(np.median(counts[max(0, i - half):i + half + 1])) for i in range(len(counts))])
     x0, y0, x1, y1 = box
     spot = ((x0 + x1) / 2, y0 + .8 * (y1 - y0))

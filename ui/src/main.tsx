@@ -9,13 +9,13 @@ import { Calibration } from "@/calibration";
 import { EventDialog, EventLog } from "@/events";
 import { isAnchorMark, isTeamMark, Player } from "@/player";
 import type { Mark } from "@/player";
-import { AllianceTeamwork, DefenseReview, FlowerReview, RobotStats } from "@/robot-stats";
+import { FlowerReview, RobotStats, ScoutingNote } from "@/robot-stats";
 import { api, isReviewEvent, json, timecode } from "@/types";
 import type { Alliance, Box, EventRow, Match, Options, Piece, Setup, Status, TeamEvidence } from "@/types";
 import "./index.css";
 
 const MatchLibrary = lazy(() => import("@/library"));
-const initial: Setup = { team: "", alliance: "red", robot: null, seed_time: 0, start_time: null, end_time: null, zones: [], model: "generic", sample_fps: 10, sam: true };
+const initial: Setup = { team: "", alliance: "red", robot: null, seed_time: 0, start_time: null, end_time: null, zones: [], model: "generic", sample_fps: 60, sam: true };
 const emptyEvidence: TeamEvidence = { frames: [], warnings: [], coverage: null, segmentation: false };
 const initialOptions: Options = { models: { generic: true, synthetic: false, ftc: false }, sam: true };
 const matchUrl = (id: string) => `/api/matches/${id}`;
@@ -174,7 +174,7 @@ function App() {
 
   function download() {
     if (!match) return;
-    const blob = new Blob([JSON.stringify({ ...match, defense: evidence.defense, flowers: evidence.end_flowers }, null, 2)], { type: "application/json" });
+    const blob = new Blob([JSON.stringify({ ...match, flowers: evidence.end_flowers }, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
@@ -204,7 +204,7 @@ function App() {
   const roster = config?.robots?.length ? [config, ...config.robots] : [];
   const activeTeam = roster.find(seed => seed.team === selectedTeam) ?? roster[0];
   const scoutingTeam = activeTeam?.team ?? config?.team;
-  const scoutingReview = scoutingTeam && <DefenseReview team={scoutingTeam} defense={evidence.defense?.[scoutingTeam]}
+  const scoutingReview = scoutingTeam && <ScoutingNote team={scoutingTeam}
     scouting={match?.scouting?.robots[scoutingTeam]} addComment={() => openEvent(true)} seek={watchFootage} saving={!!busy} />;
   const viewedMatch = match && activeTeam && config ? {
     ...match, config: { ...config, team: activeTeam.team, alliance: activeTeam.alliance },
@@ -268,15 +268,14 @@ function App() {
           <div className="video-column">
             {activeTeam && <section className="ledger team-overview" aria-labelledby="team-overview-heading">
               <div className="ledger-heading"><div><h2 id="team-overview-heading">Team review</h2>
-                <p>Verified minimums from footage. Hive entries include pieces spilled by a later tip. Select a team for its events.</p></div></div>
+                <p>Shots and Hive entries are confirmed automatically from the footage; dismiss any that are wrong. Hive entries include pieces spilled by a later tip. Select a team for its events.</p></div></div>
               <div className="team-table-scroll">
                 <table className="team-table">
-                  <caption className="sr-only">Reviewed shots and Hive entries for every marked robot</caption>
+                  <caption className="sr-only">Shots and Hive entries for every marked robot</caption>
                   <thead><tr><th scope="col">Team</th><th scope="col">Pollen shot</th><th scope="col">Pollen entered</th>
-                    <th scope="col">Nectar shot</th><th scope="col">Nectar entered</th><th scope="col" title="Lenient 0–100 grade from direct pressure and lane defense while an opponent is visible">Defense</th></tr></thead>
+                    <th scope="col">Nectar shot</th><th scope="col">Nectar entered</th></tr></thead>
                   <tbody>{roster.map(seed => {
                     const counts = match.team_summaries?.[seed.team]?.confirmed;
-                    const defense = evidence.defense?.[seed.team];
                     return <tr key={seed.team} data-selected={activeTeam.team === seed.team}>
                       <th scope="row"><Button variant="ghost" size="sm"
                         aria-pressed={activeTeam.team === seed.team} onClick={() => { setSelectedTeam(seed.team); setSelectedId(undefined); }}>
@@ -287,7 +286,6 @@ function App() {
                       <td>{counts?.pollen.entered || "—"}</td>
                       <td>{counts?.nectar.shot || "—"}</td>
                       <td>{counts?.nectar.entered || "—"}</td>
-                      <td>{defense?.rating == null ? <span aria-label="Defense rating unavailable">—</span> : `${defense.rating}/100`}</td>
                     </tr>;
                   })}</tbody>
                 </table>
@@ -295,7 +293,6 @@ function App() {
               {scoutingReview}
             </section>}
             {!activeTeam && scoutingReview && <div className="ledger single-scouting">{scoutingReview}</div>}
-            {match.scouting && <AllianceTeamwork alliances={match.scouting.alliances} seek={watchFootage} />}
             {match.official_cells ? <div className="cell-evidence">
               <strong>Official final Cell count</strong>
               <span>Red · {assignedCells.red} of {match.official_cells.red} attributed / Blue · {assignedCells.blue} of {match.official_cells.blue} attributed</span>

@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { BoxSelect, Crosshair, Play, Plus, RotateCcw, X } from "lucide-react";
+import { BoxSelect, Crosshair, Play, RotateCcw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { scoringSetupIssues, zoneNames, timecode } from "@/types";
-import type { Box, Match, Model, Options, RobotSeed, Setup, ZoneKind } from "@/types";
+import type { Box, Match, Model, Options, Setup, ZoneKind } from "@/types";
 import { isAnchorMark, isTeamMark } from "@/player";
 import type { Mark } from "@/player";
 
@@ -20,14 +20,8 @@ export function Calibration({ setup, setSetup, match, time, options, drawing, ar
   const [coords, setCoords] = useState("");
   const [issue, setIssue] = useState("");
   const scoringIssues = scoringSetupIssues(setup);
-  const robots = setup.robots ?? [];
-  const teams = [setup.team, ...robots.map(seed => seed.team)];
-  const rosterReady = !robots.length || (new Set(teams).size === teams.length
-    && teams.every(team => /^[0-9]{1,6}$/.test(team)) && robots.every(seed => seed.robot));
   const change = <K extends keyof Setup>(key: K, value: Setup[K]) => setSetup({ ...setup, [key]: value });
   const stamp = (key: "start_time" | "end_time") => change(key, Math.min(match.duration, Math.round(time * 1000) / 1000));
-  const editRobot = (index: number, update: Partial<RobotSeed>) =>
-    change("robots", robots.map((seed, i) => index === i ? { ...seed, ...update } : seed));
 
   function applyCoords() {
     const box = coords.trim().split(/[,\s]+/).map(Number);
@@ -46,7 +40,7 @@ export function Calibration({ setup, setSetup, match, time, options, drawing, ar
       <Button variant="ghost" size="icon-sm" aria-label="Close setup" onClick={hide}><X /></Button>
     </div>
     <FieldGroup className="settings-grid">
-      <Field><FieldLabel htmlFor="team">First team number</FieldLabel><Input id="team" value={setup.team} inputMode="numeric" maxLength={24} onChange={e => change("team", e.target.value)} placeholder="Optional for a single robot" /></Field>
+      <Field><FieldLabel htmlFor="team">Team number</FieldLabel><Input id="team" value={setup.team} inputMode="numeric" maxLength={24} onChange={e => change("team", e.target.value)} placeholder="Team of the marked robot" /></Field>
       <Field><FieldLabel htmlFor="alliance">Target alliance</FieldLabel><select id="alliance" value={setup.alliance} onChange={e => { change("alliance", e.target.value as Setup["alliance"]); setZoneAlliance(e.target.value as Setup["alliance"]); }}><option value="red">Red</option><option value="blue">Blue</option></select></Field>
       <Field><FieldLabel htmlFor="model">Ball detector</FieldLabel><select id="model" value={setup.model} onChange={e => change("model", e.target.value as Model)}>
         <option value="generic" disabled={!options.models.generic}>YOLO + color (baseline)</option>
@@ -54,36 +48,9 @@ export function Calibration({ setup, setSetup, match, time, options, drawing, ar
         <option value="ftc" disabled={!options.models.ftc}>FTC-trained checkpoint</option>
       </select></Field>
       <Field><FieldLabel htmlFor="sampling">Sampling rate</FieldLabel><select id="sampling" value={setup.sample_fps} onChange={e => change("sample_fps", Number(e.target.value) as Setup["sample_fps"])}>
-        <option value={6}>6 frames/s</option><option value={10}>10 frames/s</option><option value={15}>15 frames/s</option>
+        <option value={6}>6 frames/s</option><option value={10}>10 frames/s</option><option value={15}>15 frames/s</option><option value={30}>30 frames/s</option><option value={60}>60 frames/s</option>
       </select></Field>
     </FieldGroup>
-    <div className="roster-setup">
-      <div className="section-title"><div><h3>Match roster</h3><p>Add the other teams to track all marked robots together.</p></div>
-        <Button variant="outline" size="sm" disabled={robots.length >= 5} onClick={() =>
-          change("robots", [...robots, { team: "", alliance: "blue", robot: null, seed_time: time }])}>
-          <Plus data-icon="inline-start" /> Add robot
-        </Button>
-      </div>
-      {robots.map((seed, i) => <div className="roster-entry" key={i}>
-        <Field><FieldLabel htmlFor={`roster-team-${i}`}>Team number</FieldLabel>
-          <Input id={`roster-team-${i}`} value={seed.team} inputMode="numeric" maxLength={6}
-            onChange={event => editRobot(i, { team: event.target.value.trim() })} /></Field>
-        <Field><FieldLabel htmlFor={`roster-alliance-${i}`}>Alliance</FieldLabel>
-          <select id={`roster-alliance-${i}`} value={seed.alliance} onChange={event => editRobot(i, { alliance: event.target.value as Setup["alliance"] })}>
-            <option value="red">Red</option><option value="blue">Blue</option>
-          </select></Field>
-        <Button size="sm" variant={drawing === `team:${i}` ? "default" : "outline"}
-          onClick={() => arm(drawing === `team:${i}` ? null : `team:${i}`)}>
-          <Crosshair data-icon="inline-start" /> {seed.robot ? `Marked ${timecode(seed.seed_time)}` : "Draw robot box"}
-        </Button>
-        <Button size="sm" variant={drawing === `anchor:${i + 1}` ? "default" : "ghost"}
-          disabled={!seed.robot || time <= seed.seed_time + .1 || (setup.anchors?.length ?? 0) >= 128}
-          onClick={() => arm(drawing === `anchor:${i + 1}` ? null : `anchor:${i + 1}`)}>Add keyframe</Button>
-        <Button variant="ghost" size="icon-sm" aria-label={`Remove team ${seed.team || i + 2}`}
-          onClick={() => { arm(null); change("robots", robots.filter((_, index) => i !== index)); }}><X /></Button>
-      </div>)}
-      {!rosterReady && <p role="status">Enter a different team number and draw a box for each robot.</p>}
-    </div>
     <div className="calibration-steps">
       <div>
         <h3>Robot</h3>
@@ -131,7 +98,7 @@ export function Calibration({ setup, setSetup, match, time, options, drawing, ar
       <label className="check-label"><input type="checkbox" checked={setup.sam} disabled={!options.sam} onChange={e => change("sam", e.target.checked)} /> Refine robot outline with SAM 2.1</label>
       <label className="check-label"><input type="checkbox" checked={!!setup.camera_motion} onChange={e => change("camera_motion", e.target.checked)} /> Follow camera motion</label>
       <Button variant="outline" size="sm" onClick={() => arm(drawing === "field" ? null : "field")}><BoxSelect data-icon="inline-start" /> {setup.field ? "Redraw field crop" : "Draw field crop"}</Button>
-      <Button disabled={working || !setup.robot || !rosterReady || !options.models[setup.model]} onClick={run}><Play data-icon="inline-start" /> {robots.length ? "Analyze marked robots" : "Analyze match"}</Button>
+      <Button disabled={working || !setup.robot || !options.models[setup.model]} onClick={run}><Play data-icon="inline-start" /> Analyze match</Button>
     </div>
     {scoringIssues.length > 0 && <p className="calibration-status">When no zones are marked, analysis tries to find the Hive Cells automatically.</p>}
   </section>;

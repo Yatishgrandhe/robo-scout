@@ -246,7 +246,11 @@ def _free_candidate(trail, width, height):
 
 
 def _nearest_robot(candidate, targets, height):
-    """Credit a free release to the robot box nearest its back-projected start, within one box width."""
+    """Credit a free release to the robot box nearest its back-projected start, within one box width.
+
+    Returns (team, ambiguous teams, found). `found` is False when no marked robot is close enough;
+    with a single marked robot its team key is None, so `found` is what tells the two apart.
+    """
     point, velocity = np.asarray(candidate["release"]), np.asarray(candidate["velocity"])
     scored = []
     for team, robot in targets.items():
@@ -266,9 +270,9 @@ def _nearest_robot(candidate, targets, height):
             scored.append((best, team))
     scored.sort()
     if not scored or scored[0][0] > 1.0:
-        return None, None
+        return None, None, False
     ambiguous = len(scored) > 1 and scored[1][0] - scored[0][0] < .15
-    return scored[0][1], [team for _, team in scored[:2]] if ambiguous else None
+    return scored[0][1], [team for _, team in scored[:2]] if ambiguous else None, True
 
 
 def _stitch_fragments(candidates, width, height):
@@ -381,7 +385,10 @@ def scan_launches(video: Path, frames: list[dict], config, progress=None) -> lis
                 free = _free_candidate(trail, width, height)
                 if free is None:
                     return None
-                team, ambiguous = _nearest_robot(free, targets, height)
+                team, ambiguous, found = _nearest_robot(free, targets, height)
+                if not found:
+                    # A release far from every marked robot belongs to another robot.
+                    return None
                 free["team"] = team
                 if ambiguous:
                     free["ambiguous"] = ambiguous
@@ -461,3 +468,62 @@ def scan_launches(video: Path, frames: list[dict], config, progress=None) -> lis
         return _deduplicate(candidates, width, height, 1 / fps)
     finally:
         capture.release()
+
+
+def same_ball(launches, gap=.08):
+    """Drop repeat finds of one release: the same robot cannot launch two balls this close together.
+
+    The color scan and the in-flight detector often both find a ball; keep the find with the longer flight.
+    """
+    kept = []
+    for launch in sorted(launches, key=lambda row: row["time"]):
+        prior = next((row for row in reversed(kept) if launch["time"] - row["time"] < gap
+                      and row.get("team") == launch.get("team") and row["kind"] == launch["kind"]), None)
+        if prior is None:
+            kept.append(launch)
+        elif len(launch.get("flight") or launch["samples"]) > len(prior.get("flight") or prior["samples"]):
+            kept[kept.index(prior)] = launch
+    return kept
+
+
+ARC_BACK = .5     # seconds a flight is traced back along its fitted arc toward the shooter
+ARC_REACH = .25   # the arc must pass within this many robot-box widths of the tracked box
+ARC_MARGIN = .2   # and closer, by this many widths, than to any other detected robot
+
+
+def arc_back(flight, seconds=ARC_BACK, steps=11):
+    """Points on the flight's fitted arc traced back from its first sample: [(delay, x, y)], normalized."""
+    pts = np.asarray(flight, float)
+    if len(pts) < 3:
+        return [(0., float(pts[0, 1]), float(pts[0, 2]))]
+    t = pts[:, 0] - pts[0, 0]
+    cy = np.polyfit(t, pts[:, 2], 2)
+    cx = np.polyfit(t, pts[:, 1], 1)
+    return [(float(d), float(np.polyval(cx, -d)), float(np.polyval(cy, -d))) for d in np.linspace(0, seconds, steps)]
+
+
+def _gap(x, y, box):
+    x0, y0, x1, y1 = box
+    return float(np.hypot(max(x0 - x, 0, x - x1), max(y0 - y, 0, y - y1)) / max(.01, x1 - x0))
+
+
+def from_tracked_robot(flight, ours_at, others_at, reach=ARC_REACH, margin=ARC_MARGIN, seconds=ARC_BACK):
+    """True when the flight's arc comes out of the tracked robot rather than another robot.
+
+    `ours_at(time)` gives the tracked box (or None) and `others_at(time)` the other
+    robot detections, all normalized. The arc is traced back `seconds`; the tracked
+    robot must be within `reach` box widths of it and nearer than every other robot
+    by `margin` widths, so a teammate's or opponent's shot next to it is not credited.
+    """
+    mine, other = 9., 9.
+    start = flight[0][0]
+    for delay, x, y in arc_back(flight, seconds):
+        ours = ours_at(start - delay)
+        if ours is None:
+            continue
+        mine = min(mine, _gap(x, y, ours) + .3 * delay)
+        cx, cy = (ours[0] + ours[2]) / 2, (ours[1] + ours[3]) / 2
+        for box in others_at(start - delay):
+            if not (box[0] <= cx <= box[2] and box[1] <= cy <= box[3]):
+                other = min(other, _gap(x, y, box) + .3 * delay)
+    return mine <= reach and mine + margin <= other
