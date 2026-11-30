@@ -2,40 +2,21 @@ import { Flag, MessageSquarePlus } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { scoringSetupIssues, timecode } from "@/types";
-import type { Defense, Evidence, FlowerEvidence, Match, RobotScouting } from "@/types";
+import type { Evidence, FlowerEvidence, Match, RobotScouting } from "@/types";
 
-export function DefenseReview({ team, defense, scouting, seek, addComment, saving }: {
-  team: string; defense?: Defense; scouting?: RobotScouting; seek: (time: number) => void; addComment: () => void; saving: boolean;
+export function ScoutingNote({ team, scouting, seek, addComment, saving }: {
+  team: string; scouting?: RobotScouting; seek: (time: number) => void; addComment: () => void; saving: boolean;
 }) {
   const highlight = scouting?.clip;
-  return <section className="defense-detail" aria-labelledby="defense-heading">
-    <div className="defense-heading">
-      <h3 id="defense-heading">Defense review <span>· Team {team}</span></h3>
+  return <section className="scouting-note" aria-labelledby="scouting-note-heading">
+    <div className="scouting-note-heading">
+      <h3 id="scouting-note-heading">Robot notes <span>· Team {team}</span></h3>
       <Button variant="outline" size="sm" disabled={saving} onClick={addComment}><MessageSquarePlus data-icon="inline-start" /> Add comment</Button>
     </div>
     {scouting && <p><strong>Performance comment</strong> {scouting.comment}</p>}
     {highlight && <Button variant="ghost" size="sm" className="scout-highlight" onClick={() => seek(highlight.time)}>
       Watch {timecode(highlight.time)} · {highlight.title}
     </Button>}
-    {defense ? <>
-      <p><strong>Tracked defense</strong> {defense.pressure_seconds}s of direct pressure{defense.lane_seconds != null && ` · ${defense.lane_seconds}s of lane defense outside direct pressure`} · {defense.observed_seconds}s with an opponent visible. {defense.rating == null
-        ? "More shared tracking is needed for a rating."
-        : defense.lane_seconds == null ? "Lane defense needs a new analysis for this recording."
-        : "Defending a quarter of shared visible time earns 100. Lane defense counts at three-quarter weight."}</p>
-      {defense.reviewed_clips?.map(clip => <p key={clip.time}><strong>Footage review</strong> {clip.comment} <Button
-        variant="ghost" size="sm" onClick={() => seek(clip.time)}>Watch {timecode(clip.time)}</Button></p>)}
-      {(defense.episodes.length > 0 || !!defense.lane_episodes?.length) && <details className="alliance-method defense-evidence">
-        <summary>Tracked defense clips</summary>
-        <div className="defense-clips">
-          {defense.episodes.map(episode => <Button key={episode.start} variant="ghost" size="sm" onClick={() => seek(episode.start)}>
-            {timecode(episode.start)} · Pressure vs. {episode.opponent}
-          </Button>)}
-          {defense.lane_episodes?.map(episode => <Button key={`${episode.start}-${episode.opponent}`} variant="ghost" size="sm" onClick={() => seek(episode.start)}>
-            {timecode(episode.start)} · {episode.kind === "lane_hold" ? "Lane hold" : "Lane block"} vs. {episode.opponent}
-          </Button>)}
-        </div>
-      </details>}
-    </> : <p>Defense observations appear after tracking opposing robots together.</p>}
   </section>;
 }
 
@@ -76,7 +57,7 @@ export function AllianceTeamwork({ alliances, seek }: {
             {data.rating != null && <p>{data.switches.length * 2 >= data.transitions
               ? "Teammates frequently followed each other at the Hive. Review how they approached between turns."
               : "Teammates more often scored in separate runs. Look for ways to set up the next turn earlier."}</p>}
-            {data.switches.length > 0 && <div className="defense-clips">
+            {data.switches.length > 0 && <div className="switch-clips">
               {data.switches.slice(0, 2).map(clip => <Button key={clip.start} variant="ghost" size="sm" onClick={() => seek(clip.start)}>
                 {timecode(clip.start)}–{timecode(clip.end)} · {clip.from_team} → {clip.to_team}
               </Button>)}

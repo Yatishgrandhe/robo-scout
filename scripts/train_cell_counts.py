@@ -28,6 +28,8 @@ def main():
     parser.add_argument("--epochs", type=int, default=30)
     parser.add_argument("--weights", default="yolo26s-cls.pt")
     parser.add_argument("--device", default="mps")
+    parser.add_argument("--balance", type=int, default=60,
+                        help="Copy training crops of rarer counts until each class has at least this many")
     args = parser.parse_args()
     index = json.loads((args.data / "index.json").read_text())
     answers = json.loads((args.data / "answers.json").read_text())
@@ -57,6 +59,13 @@ def main():
     for split in ("train", "val"):
         for count in range(TOP + 1):
             (out / split / str(count)).mkdir(parents=True, exist_ok=True)
+    # Full Cells are rare: repeat their training crops (flip augmentation varies the copies).
+    for count in range(TOP + 1):
+        folder = out / "train" / str(count)
+        files = sorted(folder.glob("*.jpg"))
+        for n in range(len(files), args.balance if files else 0):
+            source = files[n % len(files)]
+            shutil.copy(source, folder / f"{source.stem}-copy{n}.jpg")
     print("agreed", sum(kept.values()), "disagreed", disagreed, "unknown", unknown)
     print({k: v for k, v in sorted(kept.items())})
     from ultralytics import YOLO

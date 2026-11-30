@@ -60,14 +60,14 @@ export function EventLog({ match, selected, select, seek, decide, add, working }
           <span className="event-title">{eventTitle(row)}</span>
           <span className="event-meta">{timecode(row.time, true)}{row.rule ? ` · ${row.rule}` : ""}{row.count > 1 ? ` · ×${row.count}` : ""}</span>
         </span>
-        <span className={`event-status status-${row.status}`} title={labels[row.status]} aria-label={labels[row.status]}>{row.status === "confirmed" ? <Check /> : row.status === "dismissed" ? <span>–</span> : <><span className="status-dot" /> Review</>}</span>
+        <span className={`event-status status-${row.status}`} title={row.auto ? "Confirmed automatically" : labels[row.status]} aria-label={row.auto ? "Confirmed automatically" : labels[row.status]}>{row.status === "confirmed" ? <>{row.auto && <span className="auto-tag">Auto</span>}<Check /></> : row.status === "dismissed" ? <span>–</span> : <><span className="status-dot" /> Review</>}</span>
       </button>
     </li>)}</ol> : <Empty className="log-empty">
       <EmptyHeader><EmptyMedia variant="icon"><ScanLine /></EmptyMedia><EmptyTitle>{filter === "All events" ? "No events yet" : "No matching events"}</EmptyTitle>
         <EmptyDescription>{filter === "All events" ? "Run an analysis or log an event at the playhead." : "Choose another filter to see more calls."}</EmptyDescription></EmptyHeader>
     </Empty>}
     {selected && <div className="event-detail">
-      <div className="detail-meta"><Badge variant="secondary" className={`badge-${selected.status}`}>{labels[selected.status]}</Badge><span>{timecode(selected.time, true)}</span></div>
+      <div className="detail-meta"><Badge variant="secondary" className={`badge-${selected.status}`}>{selected.auto ? "Confirmed automatically" : labels[selected.status]}</Badge><span>{timecode(selected.time, true)}</span></div>
       <h3>{eventTitle(selected)}</h3>
       <p>{selected.evidence || (selected.source === "demo" ? "Scripted event from the practice simulation." : "Logged during private video review.")}</p>
       {selected.kind === "nectar_pickup" && selected.piece && <p className="severity">{pieceNames[selected.piece]}</p>}
@@ -89,6 +89,8 @@ export function EventLog({ match, selected, select, seek, decide, add, working }
           <Button size="sm" disabled={working} onClick={() => decide(selected, "confirmed")}><Check data-icon="inline-start" /> Confirm</Button>
           <Button size="sm" variant="outline" disabled={working} onClick={() => decide(selected, "dismissed")}>Dismiss</Button>
         </> : <Button size="sm" variant="outline" disabled={working} onClick={() => decide(selected, "suggested")}><RotateCcw data-icon="inline-start" /> Reopen</Button>}
+        {selected.auto && selected.status === "confirmed" && <Button size="sm" variant="outline" disabled={working}
+          onClick={() => decide(selected, "dismissed")}>Dismiss</Button>}
         {selected.launch_time != null && <Button variant="ghost" size="sm" onClick={() => seek(selected.launch_time!)}>
           Watch release · {timecode(selected.launch_time, true)}
         </Button>}

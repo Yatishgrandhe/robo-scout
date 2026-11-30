@@ -9,8 +9,8 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from .camera import CameraRegistration
-from .defense import defensive_ratings
 from .field_detection import detect_field
+from .locked_track import LockedTrack
 from .flowers import (BALL_HUES, FlowerVisit, early_flower_nectar, final_flowers, flower_at, flower_detections,
                       merge_flower_detections, observe_flower, settled_in_flower, trained_flower_detections)
 from .robot_recovery import AppearanceRecovery
@@ -117,29 +117,67 @@ class PlateReader:
         self.roster = {team.strip(): team for team in roster}
         self.every, self.persist = every, persist
         self.calls, self.seen, self.anchors, self.reads = 0, {}, 0, 0
+        # Robots whose plate repeatedly reads as another team: a track must not sit on them.
+        self.others, self.vetoes, self.last_others, self.agreed = {}, [], set(), set()
+        self.where, self.points = {}, {}
 
     @property
     def available(self):
-        return self.binary is not None and len(self.roster) > 1
+        return self.binary is not None and len(self.roster) >= 1
 
-    def read(self, image):
+    def _ocr(self, image, mode):
         import subprocess
         import tempfile
-        gray = cv.cvtColor(image, cv.COLOR_BGR2GRAY)
-        gray = cv.resize(gray, None, fx=4, fy=4, interpolation=cv.INTER_CUBIC)
-        _, binary = cv.threshold(gray, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU)
-        found = set()
-        for image in (binary, 255 - binary):
-            with tempfile.NamedTemporaryFile(suffix=".png") as handle:
-                cv.imwrite(handle.name, image)
-                try:
-                    text = subprocess.run([self.binary, handle.name, "-", "--psm", "11", "-c",
-                                           "tessedit_char_whitelist=0123456789"],
-                                          capture_output=True, text=True, timeout=10).stdout
-                except (OSError, subprocess.SubprocessError):
-                    return found
-            for word in text.split():
-                found.update(team for number, team in self.roster.items() if number in word)
+        with tempfile.NamedTemporaryFile(suffix=".png") as handle:
+            cv.imwrite(handle.name, image)
+            try:
+                return subprocess.run([self.binary, handle.name, "-", "--psm", mode, "-c",
+                                       "tessedit_char_whitelist=0123456789"],
+                                      capture_output=True, text=True, timeout=10).stdout.split()
+            except (OSError, subprocess.SubprocessError):
+                return []
+
+    def _plates(self, image):
+        """Words read on pink or blue plate-colored patches: small plates read far better on their own."""
+        hsv = cv.cvtColor(image, cv.COLOR_BGR2HSV)
+        pink = cv.inRange(hsv, (150, 70, 90), (179, 255, 255)) | cv.inRange(hsv, (0, 90, 90), (6, 255, 255))
+        blue = cv.inRange(hsv, (88, 90, 70), (112, 255, 255))
+        words, self.where = [], {}
+        for mask in (pink, blue):
+            mask = cv.morphologyEx(mask, cv.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+            for contour in cv.findContours(mask, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)[0]:
+                x, y, w, h = cv.boundingRect(contour)
+                if w * h < 120 or not 1.4 <= w / max(h, 1) <= 6:
+                    continue
+                patch = cv.cvtColor(image[max(0, y - 2):y + h + 2, max(0, x - 2):x + w + 2], cv.COLOR_BGR2GRAY)
+                patch = cv.resize(patch, None, fx=5, fy=5, interpolation=cv.INTER_CUBIC)
+                _, binary = cv.threshold(patch, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU)
+                for plate, fill in ((binary, 255), (255 - binary, 0)):
+                    read = self._ocr(cv.copyMakeBorder(plate, 20, 20, 20, 20, cv.BORDER_CONSTANT, value=fill), "7")
+                    words += read
+                    for word in read:
+                        self.where[word] = ((x + w / 2) / image.shape[1], (y + h / 2) / image.shape[0])
+        return words
+
+    def read(self, image):
+        found, others = set(), set()
+        self.where = {}
+        words = self._plates(image)
+        if not words:
+            gray = cv.cvtColor(image, cv.COLOR_BGR2GRAY)
+            gray = cv.resize(gray, None, fx=4, fy=4, interpolation=cv.INTER_CUBIC)
+            _, binary = cv.threshold(gray, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU)
+            words = self._ocr(binary, "11") + self._ocr(255 - binary, "11")
+        # Both polarities reading the same number on a plate patch is a confirmed read.
+        self.agreed = {word for word in words if words.count(word) >= 2}
+        if words:
+            for word in words:
+                mine = {team for number, team in self.roster.items() if number in word}
+                found.update(mine)
+                # A clear 4-6 digit number unrelated to any roster team is another robot's plate.
+                if not mine and 4 <= len(word) <= 6 and not any(word in n or n in word for n in self.roster):
+                    others.add(word)
+        self.last_others = others if not found else set()
         return found if len(found) == 1 else set()
 
     def check(self, native, detections, time):
@@ -149,20 +187,33 @@ class PlateReader:
             return {}
         h, w = native.shape[:2]
         anchors = {}
+        self.vetoes, self.points = [], {}
         for box in detections:
             x0, y0, x1, y1 = (np.asarray(box) * (w, h, w, h)).astype(int)
             if x1 - x0 < 12 or y1 - y0 < 12:
                 continue
             teams = self.read(native[y0:y1, x0:x1])
+            for number in self.last_others:
+                last = self.others.get(number)
+                count = last[1] + 1 if last and time - last[0] < 3 and iou(last[2], box) > .2 else 1
+                count += self.persist * (number in self.agreed)
+                self.others[number] = (time, count, box)
+                if count >= self.persist:
+                    self.vetoes.append(np.asarray(box))
             if len(teams) != 1:
                 continue
             team = teams.pop()
             self.reads += 1
             last = self.seen.get(team)
             count = last[1] + 1 if last and time - last[0] < 3 and iou(last[2], box) > .2 else 1
+            count += self.persist * any(team.strip() in word for word in self.agreed)
             self.seen[team] = (time, count, box)
             if count >= self.persist:
                 anchors[team] = np.asarray(box)
+                spot = next((xy for word, xy in self.where.items() if team.strip() in word), None)
+                if spot is not None:
+                    # Where on the frame the plate itself was read: precise even when the detection merges robots.
+                    self.points[team] = np.array((box[0] + spot[0] * (box[2] - box[0]), box[1] + spot[1] * (box[3] - box[1])))
         return anchors
 
 
@@ -827,13 +878,16 @@ def analyze(video: Path, config, progress, launch_video: Path | None = None, hiv
                     if identity_weights.is_file():
                         identities[team] = TeamClassifier(identity_weights, device)
                     elif shared.is_file():
-                        identities[team] = TeamClassifier(shared, device, team.strip(), [t.strip() for t in roster])
+                        # With one marked robot there is no roster to compare against: a roster of
+                        # just this team would score every robot 100% this team.
+                        identities[team] = TeamClassifier(shared, device, team.strip(),
+                                                          [t.strip() for t in roster] if len(roster) > 1 else ())
                 except StopIteration:
                     pass  # The shared model has not seen this team.
                 except (OSError, RuntimeError, TypeError, ValueError):
                     warnings.append(f"Identity model for {team} unavailable. Tracking used position and appearance.")
-        if robot_model is not None and len(roster) > 1:
-            plates = PlateReader(list(roster), every=max(1, round(config.sample_fps)))
+        if robot_model is not None and roster:
+            plates = PlateReader(list(roster), every=max(1, round(config.sample_fps)) if multi else 5)
             if not plates.available:
                 plates = None
                 warnings.append("Tesseract is unavailable. Robot tracks were not anchored to team plates.")
@@ -850,6 +904,7 @@ def analyze(video: Path, config, progress, launch_video: Path | None = None, hiv
         if identity_teams and not has_identity_model:
             warnings.append(f"Identity classes cover teams {', '.join(identity_teams)}. This run used the selected robot's visual track.")
         step = max(1, round(fps / config.sample_fps))
+        locked_every = max(1, round(config.sample_fps / 10))
         sample_at = lambda time: start + round((time * fps - start) / step) * step
         seeds = {team: sample_at(seed.seed_time) for team, seed in roster.items()}
         anchors = {(sample_at(anchor.time), anchor.team): np.array(anchor.box) for anchor in config.anchors
@@ -932,10 +987,28 @@ def analyze(video: Path, config, progress, launch_video: Path | None = None, hiv
             for team, seed in roster.items():
                 if index == seeds[team]:
                     box = np.array(seed.robot)
-                    trackers[team] = TeamTrack(frame, gray, box, config.field,
-                                               contour if team == config.team else None, nano_params)
-                    trackers[team].classify = identities.get(team)
+                    if multi:
+                        trackers[team] = TeamTrack(frame, gray, box, config.field,
+                                                   contour if team == config.team else None, nano_params)
+                        trackers[team].classify = identities.get(team)
+                    else:
+                        # One marked robot: a fixed-size box that never adopts merged detections.
+                        trackers[team] = LockedTrack(frame, box, identities.get(team))
                     boxes[team] = box
+                elif team in trackers and not multi:
+                    anchor = anchors.get((index, team))
+                    # The fixed-size tracker was tuned at 10 updates per second; between updates the box holds.
+                    if anchor is None and (index - seeds[team]) % (step * locked_every):
+                        boxes[team] = trackers[team].box
+                        continue
+                    vetoes = []
+                    if anchor is None and plates is not None and robots:
+                        anchor = plates.check(native_frame, robots, now).get(team)
+                        plates.anchors += anchor is not None
+                        vetoes = plates.vetoes
+                        if anchor is not None and team in plates.points:
+                            anchor = plates.points[team]
+                    boxes[team] = trackers[team].step(frame, robots, anchor, vetoes)
                 elif team in trackers:
                     tracking = trackers[team]
                     if multi:
@@ -953,6 +1026,7 @@ def analyze(video: Path, config, progress, launch_video: Path | None = None, hiv
                     if team in prior and (index, team) not in anchors:
                         trackers[team].tracker, trackers[team].supported = prior[team]
                         boxes[team] = None
+            # The plate snaps a track back to its robot; with one marked robot this stops it drifting to others.
             if multi and plates is not None and robots and not any((index, team) in anchors for team in roster):
                 for team, box in plates.check(native_frame, robots, now).items():
                     if boxes.get(team) is not None and iou(boxes[team], box) > .45:
@@ -988,7 +1062,10 @@ def analyze(video: Path, config, progress, launch_video: Path | None = None, hiv
                         stable = angle
                     hive_states[zi] = stable, angle, streak
             frames.append({"time": round(now, 3), "robot": robot.round(4).tolist() if robot is not None else None,
-                           "mask": np.round(trackers[config.team].tracker.contour, 4).tolist() if robot is not None and trackers[config.team].tracker.contour is not None else None,
+                           # Other robots the detector saw, so a shot can be credited to the nearest robot.
+                           **({} if multi else {"others": [np.round(box, 4).tolist() for box in robots
+                                                           if robot is None or not inside(center(robot), box)]}),
+                           "mask": np.round(trackers[config.team].tracker.contour, 4).tolist() if robot is not None and multi and trackers[config.team].tracker.contour is not None else None,
                            **({"robots": {team: box.round(4).tolist() if box is not None else None
                                           for team, box in boxes.items()},
                                "reanchored": [team for team in roster if (index, team) in anchors]} if multi else {}),
@@ -1062,14 +1139,38 @@ def analyze(video: Path, config, progress, launch_video: Path | None = None, hiv
                     warnings.append("The in-flight ball detector stopped. Used the color launch scan only.")
                 robot_boxes = ({seed.team: RobotBoxes(frames, full_w, full_h, seed.team) for seed in roster.values()}
                                if multi else {None: RobotBoxes(frames, full_w, full_h)})
+                kept = []
                 for flight in flights:
                     flight["release"] = [flight["release_norm"][0] * full_w, flight["release_norm"][1] * full_h]
                     flight["velocity"] = [flight["velocity_norm"][0] * full_w, flight["velocity_norm"][1] * full_h]
-                    team, ambiguous = _nearest_robot(flight, robot_boxes, full_h)
+                    team, ambiguous, found = _nearest_robot(flight, robot_boxes, full_h)
+                    if not found:
+                        continue  # another robot's shot
+                    kept.append(flight)
                     flight["team"] = team
                     if ambiguous:
                         flight["ambiguous"] = ambiguous
-                launches = merge(launches, flights)
+                launches = merge(launches, kept)
+            if not getattr(config, "nectar_shots", False):
+                # Red and blue robot parts pass the Nectar color test; no Nectar is launched in BIOBUZZ.
+                launches = [launch for launch in launches if launch["kind"] == "pollen"]
+            from .launches import from_tracked_robot, same_ball
+
+            launches = same_ball(launches)
+            if not multi:
+                # Trace each ball back along its arc: keep it only if it comes out of the marked robot.
+                frame_times = [frame["time"] for frame in frames]
+
+                def nearest(when):
+                    index = min(max(0, int(np.searchsorted(frame_times, when))), len(frames) - 1)
+                    candidates = [k for k in (index - 1, index) if 0 <= k < len(frames)]
+                    k = min(candidates, key=lambda k: abs(frame_times[k] - when))
+                    return frames[k] if abs(frame_times[k] - when) <= .12 else None
+
+                ours_at = lambda when: (frame := nearest(when)) and frame.get("robot")
+                others_at = lambda when: (frame := nearest(when)) and frame.get("others") or []
+                launches = [launch for launch in launches
+                            if from_tracked_robot(launch.get("flight") or launch["samples"], ours_at, others_at)]
             for launch in launches:
                 kind = launch["kind"]
                 row = event(f"{kind}_launch", launch["time"], f"Possible {kind.replace('_', ' ').title()} launch",
@@ -1094,7 +1195,8 @@ def analyze(video: Path, config, progress, launch_video: Path | None = None, hiv
                 from .hive_entries import count_arrivals, count_timeline
                 try:
                     timelines = count_timeline(launch_video or video, cells, YOLO(count_weights), frames[0]["time"],
-                                               frames[-1]["time"], device, progress=lambda value: progress(.91 + .07 * value, stage))
+                                               frames[-1]["time"], device, rate=60,
+                                               progress=lambda value: progress(.91 + .07 * value, stage))
                     arrivals = {key: count_arrivals(rows, cells[key]) for key, rows in timelines.items()}
                 except (OSError, RuntimeError, ValueError, cv.error):
                     warnings.append("The Cell ball-count model stopped. Used the color scan for entries.")
@@ -1114,16 +1216,24 @@ def analyze(video: Path, config, progress, launch_video: Path | None = None, hiv
 
             for i, hit in verified_candidates(launches, cells, alliances, observations, arrivals).items():
                 launch = launches[i] if isinstance(i, int) else None
-                if launch is None and multi:
+                if launch is None:
                     key = i[2]
                     side = key.split(":")[0]
-                    team = shooter_below(hit.time, cells[key], [t for t, a in alliances.items() if a == side], boxes_at)
-                    if team is not None:
+                    # With one marked robot, only its own alliance's Cell counts, and only while it is below the Cell.
+                    below = ([t for t, a in alliances.items() if a == side] if multi
+                             else ["self"] if side == config.alliance else [])
+                    team = shooter_below(hit.time, cells[key], below, boxes_at)
+                    if team is None and not multi:
+                        continue
+                    team = None if team == "self" else team
+                    if team is not None or not multi:
                         # The entry proves a shot that the flight scan could not see.
                         shot = event("pollen_launch", round(max(0, hit.time - .5), 3), "Shot inferred from a Hive entry", "",
                                      source="vision", evidence="A ball came to rest in the Cell while this robot was "
                                      "below it, and no launch path was visible. Check the shot.")
-                        shot["team"], shot["inferred"] = team, True
+                        shot["inferred"] = True
+                        if multi:
+                            shot["team"] = team
                         events.append(shot)
                         launch = {"time": shot["time"], "kind": "pollen", "team": team}
                 piece = launch["kind"] if launch is not None else "pollen"
@@ -1192,7 +1302,6 @@ def analyze(video: Path, config, progress, launch_video: Path | None = None, hiv
                     row["launch_time"] = launch["time"]
                 events.append({**row, "team": team} if multi else row)
         coverage = sum(frame["robot"] is not None for frame in frames) / len(frames)
-        defense = defensive_ratings(frames, roster, shape, transforms, config.start_time) if multi else {}
         if coverage < .85:
             warnings.append(f"Robot visible in {coverage:.0%} of sampled frames. Review gaps for missed events.")
         return {"events": sorted(events, key=lambda row: row["time"]), "frames": frames,
@@ -1203,7 +1312,6 @@ def analyze(video: Path, config, progress, launch_video: Path | None = None, hiv
                 "plate_anchors": plates.anchors if plates is not None else None,
                 "appearance_recoveries": sum(track.recovery_frames for track in trackers.values()),
                 "effective_setup": effective,
-                "defense": defense,
                 "end_cells": end_cells,
                 "end_flowers": end_flowers,
                 "flower_model": flower_model is not None,

@@ -48,9 +48,8 @@ def main():
     rosters = json.loads((ROOT / "data/match-labels/teams.json").read_text())[args.video]
     alliance = {team: side for side, teams in rosters.items() if side in ("red", "blue") for team in teams}
     found = seeds(args.video)
-    config["robots"] = [{"team": team, "alliance": alliance.get(team, "red"), "robot": box, "seed_time": round(t, 2)}
-                        for team, (t, box) in sorted(found.items()) if team != config["team"] and team in alliance][:5]
-    print("primary", config["team"], "others", [(r["team"], r["seed_time"]) for r in config["robots"]])
+    config["robots"] = []  # one robot per analysis
+    print("robot", config["team"])
     call(f"/api/matches/{args.match}/analyze", config)
     while True:
         time.sleep(15)

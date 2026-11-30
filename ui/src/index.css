@@ -193,18 +193,17 @@ a { text-underline-offset: .2em; }
 .alliance-blue, .track-blue, .robot-blue { --track-alliance: var(--alliance-blue); }
 .footage-layer .robot-red, .footage-layer .robot-blue { stroke: var(--track-alliance); stroke-width: 2; }
 .track-red, .track-blue { color: var(--film); background: var(--track-alliance); }
-.defense-detail { margin: 0 1rem .7rem; padding-top: .55rem; border-top: 1px solid var(--border); }
-.defense-heading, .defense-clips { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem .65rem; }
-.defense-heading { justify-content: space-between; }
-.defense-heading h3 { font-size: .85rem; font-weight: 650; }
-.defense-heading h3 span { font-weight: 500; color: var(--muted-foreground); }
-.defense-detail strong { color: var(--foreground); margin-right: .2rem; }
-.defense-clips { margin-top: .3rem; }
-.defense-evidence.alliance-method { padding-inline: 0; }
+.scouting-note { margin: 0 1rem .7rem; padding-top: .55rem; border-top: 1px solid var(--border); }
+.scouting-note-heading, .switch-clips { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem .65rem; }
+.scouting-note-heading { justify-content: space-between; }
+.scouting-note-heading h3 { font-size: .85rem; font-weight: 650; }
+.scouting-note-heading h3 span { font-weight: 500; color: var(--muted-foreground); }
+.scouting-note strong { color: var(--foreground); margin-right: .2rem; }
+.switch-clips { margin-top: .3rem; }
 .flower-results { margin: 0; padding: 0 1rem .5rem; list-style: none; }
 .flower-results li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; padding: .5rem 0; border-top: 1px solid var(--border); font-size: .8125rem; }
 .flower-results small { color: var(--muted-foreground); }
-.single-scouting .defense-detail { border-top: 0; }
+.single-scouting .scouting-note { border-top: 0; }
 .scout-highlight { height: auto; white-space: normal; text-align: left; justify-content: flex-start; margin-block: .25rem; }
 .alliance-review-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-block: 1px solid var(--border); }
 .alliance-review-grid section { padding: .75rem 1rem; }
@@ -400,3 +399,5 @@ a { text-underline-offset: .2em; }
 .activity-bar { height: .3rem; border-radius: 99px; background: color-mix(in oklab, var(--muted-foreground) 25%, transparent); overflow: hidden; }
 .activity-bar span { display: block; height: 100%; background: var(--primary); transition: width .4s ease; }
 @media (prefers-reduced-motion: reduce) { .activity-bar span { transition: none; } }
+
+.auto-tag { font-size: .68rem; font-weight: 600; letter-spacing: .02em; color: var(--muted-foreground); margin-right: .25rem; }

@@ -23,8 +23,9 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .defense import add_lane_defense, defense_rating
 from .rules import BALL_EVENTS, EVENT_KINDS, FOUL_POINTS, MANUAL, NECTAR_COLORS, PIECE_EVENTS, SHOT_EVENTS, event, event_piece, penalty_points, summarize
+
+AUTO_EVENTS = set(SHOT_EVENTS) | {"cell_entry"}
 from .scouting import scouting_report
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,10 +93,12 @@ class Analysis(RobotSeed):
     anchors: list[Anchor] = Field(default_factory=list, max_length=128)
     robots: list[RobotSeed] = Field(default_factory=list, max_length=5)
     model: Literal["generic", "synthetic", "ftc"] = "generic"
-    sample_fps: Literal[6, 10, 15] = 10
+    sample_fps: Literal[6, 10, 15, 30, 60] = 60
     sam: bool = True
     camera_motion: bool = False
     scan_shots: bool = True
+    # BIOBUZZ robots launch Pollen; Nectar is carried, not shot. Turn on only for a game that launches Nectar.
+    nectar_shots: bool = False
 
     auto_zones: bool = True
 
@@ -103,6 +106,12 @@ class Analysis(RobotSeed):
     @classmethod
     def check_field(cls, value):
         return valid_box(value) if value is not None else None
+
+    @field_validator("robots")
+    @classmethod
+    def one_robot(cls, value):
+        # Robo Scout analyzes one marked robot per run; extra robots from older setups are ignored.
+        return []
 
 
 Piece = Literal["pollen", "red_nectar", "blue_nectar", "nectar"]
@@ -255,7 +264,7 @@ def saved_review(digests, current=None):
             roster = review_roster(meta)
             if not requested_teams.items() <= roster.items():
                 continue
-            verified = [row for row in rows_for(meta["id"]) if row["status"] == "confirmed"
+            verified = [row for row in rows_for(meta["id"]) if row["status"] == "confirmed" and not row.get("auto")
                         and (row["kind"] in PIECE_EVENTS or row["kind"] in SHOT_EVENTS)]
         except (OSError, ValueError):
             continue
@@ -410,7 +419,7 @@ def rename_folder(folder_id: str, data: FolderName):
 def get_match(match: str, prefer_reviewed: bool = False):
     current = report(match)
     if (prefer_reviewed and not current.get("media_id") and current["state"] != "processing"
-            and all(row["status"] == "suggested" for row in current["events"])):
+            and all(row["status"] == "suggested" or row.get("auto") for row in current["events"])):
         reviewed = saved_review(set(current.get("video_digests", ())), current)
         if reviewed:
             return {**report(reviewed), "reused_review": True,
@@ -478,20 +487,7 @@ def frames(match: str):
     if not path.is_file():
         return {"frames": [], "warnings": [], "coverage": None, "segmentation": False}
     result = read(path)
-    defense = result.get("defense", {})
-    config = meta.get("config") or {}
-    # Legacy fixed-camera tracks can be rescored directly. Moving-camera runs need their original transforms.
-    if defense and not config.get("camera_motion") and any("lane_seconds" not in row for row in defense.values()):
-        roster = review_roster(meta)
-        if defense.keys() <= roster.keys() and meta.get("width") and meta.get("height"):
-            add_lane_defense(defense, result.get("frames", []), roster, (meta["width"], meta["height"]), config.get("start_time"))
-    for row in defense.values():
-        row["rating"] = defense_rating(row)
-    clip_review = path.with_name("defense-review.json")
-    if defense and clip_review.is_file():
-        for team, clips in read(clip_review).items():
-            if team in defense:
-                defense[team]["reviewed_clips"] = clips
+    result.pop("defense", None)
     flower_review = path.with_name("flower-review.json")
     if not result.get("end_flowers") and flower_review.is_file():
         review = read(flower_review)
@@ -565,8 +561,9 @@ def upload(video: UploadFile = File(...)):
             native_fps = 30
         output_fps = min(60, max(12, round(native_fps)))
         convert = subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(source), "-map", "0:v:0",
-                                  "-map", "0:a:0?", "-vf", f"scale=w='min(iw,1280)':h=-2,fps={output_fps}",
-                                  "-c:v", "libx264", "-threads", "3", "-preset", "veryfast", "-crf", "21",
+                                  "-map", "0:a:0?", "-vf", f"scale=w='min(iw,1920)':h=-2,fps={output_fps}",
+                                  # Keep 1080p detail: small, fast balls are what the detectors look for.
+                                  "-c:v", "libx264", "-threads", "3", "-preset", "fast", "-crf", "16",
                                   "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(normalized)],
                                  capture_output=True, timeout=1800)
         if convert.returncode:
@@ -656,7 +653,13 @@ def run_analysis(match, config):
                                   launch_source if launch_source.is_file() else None,
                                   hive_weights if hive_weights.is_file() else None)
         with lock:
-            previous = [row for row in rows_for(match) if row["status"] != "suggested" or row["source"] != "vision"]
+            # Launches and Hive entries are decided automatically. A rerun replaces earlier
+            # automatic calls; decisions made by hand are kept.
+            for row in result["events"]:
+                if row["kind"] in AUTO_EVENTS and row["status"] == "suggested":
+                    row["status"], row["auto"] = "confirmed", True
+            previous = [row for row in rows_for(match)
+                        if row["source"] != "vision" or (row["status"] != "suggested" and not row.get("auto"))]
             new_rows = [row for row in result["events"] if not any(already_logged(
                 row, {**old, "team": old.get("team", config.team)} if config.robots else old
             ) for old in previous)]
@@ -697,7 +700,7 @@ def analyze_match(match: str, config: Analysis):
         previous = meta.get("config") or {}
         if previous and (previous.get("alliance") != config.alliance or
                          previous.get("team") and previous["team"] != config.team) and any(
-                             row["status"] == "confirmed" for row in rows_for(match)
+                             row["status"] == "confirmed" and not row.get("auto") for row in rows_for(match)
                          ):
             raise HTTPException(409, "Use Review another robot to keep the existing review separate.")
         if config.seed_time >= meta["duration"] or (
@@ -776,6 +779,7 @@ def decide(match: str, row_id: str, decision: Decision):
                         raise HTTPException(422, "Only a scored piece can be classified here.")
                     row["piece"] = decision.piece
                 row["status"] = decision.status
+                row.pop("auto", None)
                 if row["kind"] in SHOT_EVENTS and decision.status != "confirmed":
                     for linked in rows:
                         if linked.get("launch_id") == row_id:
